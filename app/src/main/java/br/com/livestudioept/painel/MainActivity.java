@@ -43,13 +43,15 @@ import java.util.concurrent.Executors;
 /**
  * Live Studio EPT Painel: o Reginaldo ve e controla as licencas do
  * Live Studio EPT Pro pelo celular (quem pagou, vencimento,
- * liberar 30 dias, bloquear/desbloquear).
+ * liberar 30 dias, bloquear/desbloquear, excluir teste).
  *
  * A senha do painel e digitada por ele e guardada SO neste aparelho
  * (SharedPreferences). Nunca fica no codigo nem no repositorio.
  * O servidor (Google Apps Script) confere a senha em toda chamada:
  * POST JSON {acao:"painel_usuarios", senha:"..."} e
- * {acao:"painel_acao", senha:"...", email:"...", comando:"liberar30|bloquear|desbloquear"}.
+ * {acao:"painel_acao", senha:"...", email:"...", comando:"liberar30|bloquear|desbloquear"}
+ * e {acao:"painel_apagar", senha:"...", email:"..."} (excluir, com
+ * confirmacao; o servidor nao apaga quem tem pagamento aprovado).
  */
 public class MainActivity extends AppCompatActivity {
 
@@ -286,6 +288,26 @@ public class MainActivity extends AppCompatActivity {
         fileira.addView(bloquear, lp2);
 
         cartao.addView(fileira);
+
+        long criado = lerData(u.optString("criado_em", ""));
+        boolean pagou = u.optBoolean("tem_pagamento_aprovado", false);
+        TextView detalhe = new TextView(this);
+        detalhe.setText((criado > 0
+                ? "Cadastrado em " + new SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("pt-BR"))
+                        .format(new Date(criado)) + "  •  "
+                : "")
+                + (pagou ? "Pagamento aprovado" : "Sem pagamento aprovado"));
+        detalhe.setTextColor(COR_TEXTO_FRACO);
+        detalhe.setTextSize(14);
+        detalhe.setPadding(0, dp(8), 0, 0);
+        cartao.addView(detalhe);
+
+        Button excluir = botao("Excluir", COR_CARTAO);
+        excluir.setTextColor(COR_ERRO);
+        excluir.setTextSize(15);
+        excluir.setOnClickListener(v -> confirmarExcluir(nome, email, pagou));
+        cartao.addView(excluir, margens(0, 10, 0, 0));
+
         return cartao;
     }
 
@@ -294,6 +316,21 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle("Confirmar")
                 .setMessage(pergunta)
                 .setPositiveButton("Sim", (dialogo, qual) -> enviarAcao(email, comando))
+                .setNegativeButton("Não", null)
+                .show();
+    }
+
+    private void confirmarExcluir(String nome, String email, boolean pagou) {
+        String quem = (nome.isEmpty() ? email : nome + "\n" + email);
+        String avisoTexto = pagou
+                ? "Este usuário tem pagamento aprovado. O servidor não vai apagar cliente que pagou."
+                : "Sem pagamento aprovado (parece teste).";
+        new AlertDialog.Builder(this)
+                .setTitle("Excluir usuário?")
+                .setMessage(quem + "\n\n" + avisoTexto
+                        + "\n\nApaga da lista de licenças e não tem volta. "
+                        + "Confira se é mesmo um teste, e não um cliente.")
+                .setPositiveButton("Excluir", (dialogo, qual) -> enviarExcluir(email))
                 .setNegativeButton("Não", null)
                 .show();
     }
@@ -344,6 +381,25 @@ public class MainActivity extends AppCompatActivity {
                 pedido.put("comando", comando);
                 JSONObject resposta = postJson(SERVIDOR_URL, pedido);
                 runOnUiThread(() -> tratarResposta(resposta, senha, "Feito ✔"));
+            } catch (Exception e) {
+                runOnUiThread(() -> mostrarAviso(
+                        "Sem resposta do servidor. Confira a internet e tente de novo.", true));
+            }
+        });
+    }
+
+    private void enviarExcluir(String email) {
+        String senha = senhaParaUsar();
+        if (senha == null) { mostrarSenha(); return; }
+        mostrarAviso("Excluindo...", false);
+        executor.execute(() -> {
+            try {
+                JSONObject pedido = new JSONObject();
+                pedido.put("acao", "painel_apagar");
+                pedido.put("senha", senha);
+                pedido.put("email", email);
+                JSONObject resposta = postJson(SERVIDOR_URL, pedido);
+                runOnUiThread(() -> tratarResposta(resposta, senha, "Excluído ✔"));
             } catch (Exception e) {
                 runOnUiThread(() -> mostrarAviso(
                         "Sem resposta do servidor. Confira a internet e tente de novo.", true));

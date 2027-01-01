@@ -3,7 +3,7 @@
 Aplicativo do Reginaldo para ver e controlar as licenças do
 **Live Studio EPT Pro** pelo celular: quem usa, situação
 (Liberado/Vencido/Bloqueado), vencimento, **Liberar 30 dias**,
-**Bloquear/Desbloquear**, busca por nome/e-mail e atualizar lista.
+**Bloquear/Desbloquear**, **Excluir** (com confirmação; servidor não apaga quem tem pagamento aprovado), busca por nome/e-mail e atualizar lista.
 
 - Pacote: `br.com.livestudioept.painel`, Java puro, visual escuro
   igual ao aplicativo de controle.
@@ -14,6 +14,12 @@ Aplicativo do Reginaldo para ver e controlar as licenças do
   - `{acao:"painel_usuarios", senha}` → `{ok:true, usuarios:[...]}`
   - `{acao:"painel_acao", senha, email, comando:"liberar30|bloquear|desbloquear"}`
     → `{ok:true, usuarios:[...]}` (lista já atualizada)
+  - `{acao:"painel_apagar", senha, email}` → apaga um usuário sem
+    pagamento aprovado (teste) e devolve `{ok:true, usuarios:[...]}`;
+    com pagamento aprovado → `{ok:false, erro:"Este usuario tem
+    pagamento aprovado e nao foi apagado."}`. A lista traz também
+    `criado_em`, `ultimo_pagamento` e `tem_pagamento_aprovado` para
+    identificar teste x cliente.
   - Senha errada → `{ok:false, erro:"Senha errada"}`.
 - Atualização interna: o aplicativo confere
   `https://github.com/ibraepitacio/Live-Studio-Painel/releases/latest/download/update.json`
@@ -26,6 +32,6 @@ Aplicativo do Reginaldo para ver e controlar as licenças do
 1. Repositório `ibraepitacio/Live-Studio-Painel` com este código
    (o workflow `.github/workflows/publicar.yml` já vai junto).
 2. Antes, implantar o servidor com as rotas novas (mesma URL).
-3. Rodar o workflow com a tag da versão (ex.: `v1.0.0`): ele compila
+3. Rodar o workflow com a tag da versão (ex.: `v1.0.1`, versão fixa no `app/build.gradle`): ele compila
    com Gradle 8.9 + JDK 17 e publica a release com
    `LiveStudioEPTPainel.apk` + `update.json`.
