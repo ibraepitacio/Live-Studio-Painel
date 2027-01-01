@@ -10,9 +10,9 @@ android {
         applicationId 'br.com.livestudioept.painel'
         minSdk 24
         targetSdk 34
-        // Versao fixa aqui (v1.0.1): o workflow compila sem -P.
-        versionCode 2
-        versionName '1.0.1'
+        // Versao fixa aqui (v1.0.2): o workflow compila sem -P.
+        versionCode 3
+        versionName '1.0.2'
     }
 
     // Assinatura FIXA (mesma chave em todas as versoes): sem isso o GitHub
@@ -48,4 +48,6 @@ android {
 
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
+    // FileProvider: instalar a atualizacao baixada dentro do proprio app.
+    implementation 'androidx.core:core:1.13.1'
 }

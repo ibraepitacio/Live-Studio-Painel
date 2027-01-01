@@ -1,12 +1,16 @@
 package br.com.livestudioept.painel;
 
+import android.app.ProgressDialog;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -19,12 +23,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
+import androidx.core.content.FileProvider;
 import androidx.appcompat.app.AppCompatActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -84,6 +91,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView resumo;
     private final List<JSONObject> usuarios = new ArrayList<>();
     private boolean atualizacaoVerificada = false;
+    private String apkPendenteUrl; // atualizacao esperando a permissao de instalar
+    private boolean atualizando = false;
     private boolean carregando = false;
 
     @Override
@@ -97,6 +106,18 @@ public class MainActivity extends AppCompatActivity {
             mostrarSenha();
         }
         verificarAtualizacao();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Voltou da tela de permissao de instalar: se liberou, baixa e
+        // instala direto, sem ele precisar tocar em mais nada.
+        if (apkPendenteUrl != null && podeInstalar()) {
+            String url = apkPendenteUrl;
+            apkPendenteUrl = null;
+            baixarEInstalar(url);
+        }
     }
 
     @Override
@@ -513,29 +534,229 @@ public class MainActivity extends AppCompatActivity {
 
     // ---------- Atualizacao interna ----------
 
+    private boolean atividadeViva() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    // Ao abrir, confere sozinho se saiu versao nova. Qualquer erro
+    // (sem internet, manifesto ainda nao publicado) e silencioso:
+    // o painel abre normal, sem aviso.
     private void verificarAtualizacao() {
         if (atualizacaoVerificada) return;
         atualizacaoVerificada = true;
-        executor.execute(() -> {
+        // Thread propria: nao espera a lista de usuarios carregar.
+        new Thread(() -> {
             try {
                 JSONObject manifesto = getJson(UPDATE_JSON_URL);
                 String versaoNova = manifesto.optString("versao", "");
                 String urlApk = manifesto.optString("url", "");
-                if (!versaoNova.isEmpty() && !urlApk.isEmpty()
+                if (!versaoNova.isEmpty() && urlApk.startsWith("https://")
                         && versaoMaior(versaoNova, versaoAtual())) {
-                    runOnUiThread(() -> new AlertDialog.Builder(this)
-                            .setTitle("Nova versão disponível")
-                            .setMessage("Versão " + versaoNova + " do Live Studio EPT Painel. "
-                                    + "Baixar e instalar agora?")
-                            .setPositiveButton("Baixar", (dialogo, qual) ->
-                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(urlApk))))
-                            .setNegativeButton("Depois", null)
-                            .show());
+                    runOnUiThread(() -> {
+                        if (!atividadeViva()) return;
+                        new AlertDialog.Builder(this)
+                                .setTitle("Nova versão disponível")
+                                .setMessage("Versão " + versaoNova
+                                        + " do Live Studio EPT Painel.\n\n"
+                                        + "Toque em Atualizar agora: o aplicativo "
+                                        + "baixa e instala a versão nova por cima, "
+                                        + "sem baixar arquivo solto e sem apagar "
+                                        + "a senha guardada.")
+                                .setPositiveButton("Atualizar agora",
+                                        (dialogo, qual) -> atualizarDireto(urlApk))
+                                .setNegativeButton("Depois", null)
+                                .show();
+                    });
                 }
             } catch (Exception ignorado) {
                 // Sem internet ou manifesto ainda nao publicado: segue normal.
             }
-        });
+        }).start();
+    }
+
+    private boolean podeInstalar() {
+        return Build.VERSION.SDK_INT < 26
+                || getPackageManager().canRequestPackageInstalls();
+    }
+
+    // Atualiza direto, dentro do app. Se o Android ainda nao liberou
+    // este app para instalar, pede a permissao uma unica vez e, ao
+    // voltar da tela de permissao, continua sozinho (onResume).
+    private void atualizarDireto(String urlApk) {
+        if (atualizando) return;
+        if (!podeInstalar()) {
+            apkPendenteUrl = urlApk;
+            new AlertDialog.Builder(this)
+                    .setTitle("Permissão para atualizar")
+                    .setMessage("Para atualizar direto, o Android pede uma "
+                            + "permissão uma única vez: permitir que o Live "
+                            + "Studio EPT Painel instale aplicativos.\n\n"
+                            + "Toque em Abrir permissão, ligue a chave e volte: "
+                            + "a atualização continua sozinha.")
+                    .setPositiveButton("Abrir permissão", (dialogo, qual) -> {
+                        try {
+                            startActivity(new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception e) {
+                            apkPendenteUrl = null;
+                            erroAtualizacao(urlApk,
+                                    "Não consegui abrir a tela de permissão.");
+                        }
+                    })
+                    .setNegativeButton("Depois", (dialogo, qual) -> apkPendenteUrl = null)
+                    .show();
+            return;
+        }
+        baixarEInstalar(urlApk);
+    }
+
+    private void baixarEInstalar(String urlApk) {
+        if (atualizando || !atividadeViva()) return;
+        atualizando = true;
+        ProgressDialog progresso = new ProgressDialog(this);
+        progresso.setTitle("Atualizando o Painel");
+        progresso.setMessage("Baixando a versão nova...");
+        progresso.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        progresso.setMax(100);
+        progresso.setCancelable(false);
+        progresso.show();
+        new Thread(() -> {
+            try {
+                File pasta = new File(getCacheDir(), "atualizacao");
+                if (!pasta.exists()) pasta.mkdirs();
+                File parcial = new File(pasta, "LiveStudioEPTPainel.apk.parcial");
+                File destino = new File(pasta, "LiveStudioEPTPainel.apk");
+                HttpURLConnection conexao = abrirSeguindo(urlApk);
+                long total = conexao.getContentLengthLong();
+                long baixado = 0;
+                int ultimoPct = -1;
+                try (InputStream entrada = conexao.getInputStream();
+                     FileOutputStream saida = new FileOutputStream(parcial)) {
+                    byte[] buffer = new byte[16384];
+                    int lidos;
+                    while ((lidos = entrada.read(buffer)) > 0) {
+                        saida.write(buffer, 0, lidos);
+                        baixado += lidos;
+                        if (total > 0) {
+                            int pct = (int) (baixado * 100 / total);
+                            if (pct != ultimoPct) {
+                                ultimoPct = pct;
+                                final int p = pct;
+                                final String mb = String.format(Locale.US,
+                                        "Baixando a versão nova... %.1f de %.1f MB",
+                                        baixado / 1048576.0, total / 1048576.0);
+                                runOnUiThread(() -> {
+                                    progresso.setProgress(p);
+                                    progresso.setMessage(mb);
+                                });
+                            }
+                        }
+                    }
+                } finally {
+                    conexao.disconnect();
+                }
+                if (baixado < 100000) throw new Exception("download incompleto");
+                if (destino.exists()) destino.delete();
+                if (!parcial.renameTo(destino)) {
+                    throw new Exception("nao consegui guardar o arquivo");
+                }
+                conferirApkBaixado(destino);
+                runOnUiThread(() -> {
+                    atualizando = false;
+                    fecharProgresso(progresso);
+                    if (atividadeViva()) instalarApk(destino, urlApk);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    atualizando = false;
+                    fecharProgresso(progresso);
+                    if (atividadeViva()) {
+                        erroAtualizacao(urlApk, "Não consegui baixar a atualização. "
+                                + "Confira a internet e tente de novo.");
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void fecharProgresso(ProgressDialog progresso) {
+        try {
+            if (progresso.isShowing()) progresso.dismiss();
+        } catch (Exception ignorado) {
+            // Tela ja fechou: nada a fazer.
+        }
+    }
+
+    // So instala se o arquivo baixado for mesmo este aplicativo e
+    // uma versao mais nova que a instalada.
+    private void conferirApkBaixado(File apk) throws Exception {
+        PackageInfo info = getPackageManager()
+                .getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+        if (info == null || !getPackageName().equals(info.packageName)) {
+            throw new Exception("arquivo nao e o Painel");
+        }
+        long codigoNovo = Build.VERSION.SDK_INT >= 28
+                ? info.getLongVersionCode() : info.versionCode;
+        PackageInfo instalado = getPackageManager().getPackageInfo(getPackageName(), 0);
+        long codigoAtual = Build.VERSION.SDK_INT >= 28
+                ? instalado.getLongVersionCode() : instalado.versionCode;
+        if (codigoNovo <= codigoAtual) throw new Exception("versao nao e mais nova");
+    }
+
+    // O GitHub redireciona o download da release; seguimos ate o arquivo.
+    private HttpURLConnection abrirSeguindo(String url) throws Exception {
+        String atual = url;
+        for (int i = 0; i < 6; i++) {
+            if (!atual.startsWith("https://")) {
+                throw new Exception("endereco nao seguro");
+            }
+            HttpURLConnection conexao = (HttpURLConnection) new URL(atual).openConnection();
+            conexao.setConnectTimeout(20000);
+            conexao.setReadTimeout(60000);
+            conexao.setInstanceFollowRedirects(false);
+            conexao.setRequestProperty("User-Agent", "LiveStudioEPTPainel-Android");
+            int codigo = conexao.getResponseCode();
+            if (codigo == 301 || codigo == 302 || codigo == 303
+                    || codigo == 307 || codigo == 308) {
+                String destino = conexao.getHeaderField("Location");
+                conexao.disconnect();
+                if (destino == null) throw new Exception("redirecionamento sem destino");
+                atual = new URL(new URL(atual), destino).toString();
+                continue;
+            }
+            if (codigo != 200) throw new Exception("servidor respondeu " + codigo);
+            return conexao;
+        }
+        throw new Exception("redirecionamentos demais");
+    }
+
+    // Abre a instalacao do Android por cima da versao atual: so a
+    // confirmacao do sistema, sem navegador e sem arquivo solto.
+    private void instalarApk(File apk, String urlApk) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this,
+                    getPackageName() + ".fileprovider", apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            erroAtualizacao(urlApk, "Baixei a versão nova, mas não consegui "
+                    + "abrir a instalação.");
+        }
+    }
+
+    private void erroAtualizacao(String urlApk, String mensagem) {
+        if (!atividadeViva()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Atualização")
+                .setMessage(mensagem)
+                .setPositiveButton("Tentar de novo",
+                        (dialogo, qual) -> atualizarDireto(urlApk))
+                .setNegativeButton("Depois", null)
+                .show();
     }
 
     static boolean versaoMaior(String nova, String atual) {
