@@ -1,0 +1,604 @@
+package br.com.livestudioept.painel;
+
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Live Studio EPT Painel: o Reginaldo ve e controla as licencas do
+ * Live Studio EPT Pro pelo celular (quem pagou, vencimento,
+ * liberar 30 dias, bloquear/desbloquear).
+ *
+ * A senha do painel e digitada por ele e guardada SO neste aparelho
+ * (SharedPreferences). Nunca fica no codigo nem no repositorio.
+ * O servidor (Google Apps Script) confere a senha em toda chamada:
+ * POST JSON {acao:"painel_usuarios", senha:"..."} e
+ * {acao:"painel_acao", senha:"...", email:"...", comando:"liberar30|bloquear|desbloquear"}.
+ */
+public class MainActivity extends AppCompatActivity {
+
+    // Servidor do Live Studio EPT Pro (Google Apps Script), o mesmo
+    // do programa do computador e do aplicativo de controle.
+    private static final String SERVIDOR_URL =
+            "https://script.google.com/macros/s/AKfycbzM_sAKjP5M-GvDY7_Yf50U6u6wBJVCIyXgyAH3k16OakPR6sKzaq0fv7KgcoNxAMupKQ/exec";
+
+    // Manifesto de atualizacao interna (mesmo padrao dos outros apps):
+    // {"versao":"1.0.0","url":"https://.../LiveStudioEPTPainel.apk"}
+    private static final String UPDATE_JSON_URL =
+            "https://github.com/ibraepitacio/Live-Studio-Painel/releases/latest/download/update.json";
+
+    private static final int COR_FUNDO = 0xFF10131A;
+    private static final int COR_CARTAO = 0xFF171D29;
+    private static final int COR_AZUL = 0xFF1F6FEB;
+    private static final int COR_VERDE = 0xFF1A7F37;
+    private static final int COR_VERMELHO = 0xFFB42318;
+    private static final int COR_TEXTO = 0xFFEEEEEE;
+    private static final int COR_TEXTO_FRACO = 0xFF9AA4B2;
+    private static final int COR_OK = 0xFF3FB950;
+    private static final int COR_ERRO = 0xFFF85149;
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private SharedPreferences prefs;
+    private TextView aviso;
+    private EditText campoSenha;
+    private EditText campoBusca;
+    private LinearLayout listaUsuarios;
+    private TextView resumo;
+    private final List<JSONObject> usuarios = new ArrayList<>();
+    private boolean atualizacaoVerificada = false;
+    private boolean carregando = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("painel", MODE_PRIVATE);
+        if (senhaSalva() != null) {
+            mostrarPainel();
+            carregarUsuarios();
+        } else {
+            mostrarSenha();
+        }
+        verificarAtualizacao();
+    }
+
+    @Override
+    protected void onDestroy() {
+        executor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private String versaoAtual() {
+        try {
+            String nome = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return nome == null ? "0.0.0" : nome;
+        } catch (Exception e) {
+            return "0.0.0";
+        }
+    }
+
+    // ---------- Tela da senha ----------
+
+    private void mostrarSenha() {
+        LinearLayout raiz = colunaBase();
+        raiz.addView(titulo("Live Studio EPT Painel"));
+        raiz.addView(subtitulo("Licenças do Live Studio EPT Pro.\n"
+                + "Digite a senha do painel (a mesma do painel na internet). "
+                + "Ela fica guardada só neste celular."));
+
+        campoSenha = campo("Senha do painel",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        raiz.addView(campoSenha, margens(0, 18, 0, 0));
+
+        Button entrar = botao("Entrar", COR_AZUL);
+        entrar.setOnClickListener(v -> {
+            String senha = campoSenha.getText().toString();
+            if (senha.trim().isEmpty()) {
+                mostrarAviso("Digite a senha do painel.", true);
+                return;
+            }
+            // So guarda depois que o servidor aceita (ver carregarUsuarios).
+            prefs.edit().putString("senha_tentativa", senha).apply();
+            mostrarPainel();
+            carregarUsuarios();
+        });
+        raiz.addView(entrar, margens(0, 14, 0, 0));
+
+        aviso = textoAviso();
+        raiz.addView(aviso, margens(0, 14, 0, 0));
+        setContentView(rolagem(raiz));
+    }
+
+    // ---------- Tela do painel ----------
+
+    private void mostrarPainel() {
+        LinearLayout raiz = colunaBase();
+        raiz.addView(titulo("Licenças do Pro"));
+        resumo = subtitulo("Carregando usuários...");
+        raiz.addView(resumo);
+
+        campoBusca = campo("Buscar por nome ou e-mail", InputType.TYPE_CLASS_TEXT);
+        campoBusca.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { desenharLista(); }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+        raiz.addView(campoBusca, margens(0, 16, 0, 0));
+
+        Button atualizar = botao("Atualizar lista", COR_AZUL);
+        atualizar.setOnClickListener(v -> carregarUsuarios());
+        raiz.addView(atualizar, margens(0, 10, 0, 0));
+
+        aviso = textoAviso();
+        raiz.addView(aviso, margens(0, 12, 0, 0));
+
+        listaUsuarios = new LinearLayout(this);
+        listaUsuarios.setOrientation(LinearLayout.VERTICAL);
+        raiz.addView(listaUsuarios, margens(0, 8, 0, 0));
+
+        Button sair = botao("Sair (apagar a senha deste celular)", COR_CARTAO);
+        sair.setTextColor(COR_TEXTO_FRACO);
+        sair.setOnClickListener(v -> {
+            prefs.edit().clear().apply();
+            usuarios.clear();
+            mostrarSenha();
+        });
+        raiz.addView(sair, margens(0, 28, 0, 0));
+
+        setContentView(rolagem(raiz));
+    }
+
+    private void desenharLista() {
+        if (listaUsuarios == null) return;
+        listaUsuarios.removeAllViews();
+        String busca = campoBusca == null ? ""
+                : campoBusca.getText().toString().trim().toLowerCase(Locale.ROOT);
+        long agora = System.currentTimeMillis();
+        int liberados = 0, vencidos = 0, bloqueados = 0, mostrados = 0;
+        for (JSONObject u : usuarios) {
+            boolean bloqueado = u.optBoolean("bloqueado", false);
+            long vence = lerData(u.optString("vence_em", ""));
+            boolean liberado = !bloqueado && vence > agora;
+            if (bloqueado) bloqueados++; else if (liberado) liberados++; else vencidos++;
+        }
+        if (resumo != null) {
+            resumo.setText(usuarios.size() + " usuários  •  " + liberados + " liberados  •  "
+                    + vencidos + " vencidos  •  " + bloqueados + " bloqueados");
+        }
+        for (JSONObject u : usuarios) {
+            String nome = u.optString("nome", "").trim();
+            String email = u.optString("email", "").trim();
+            if (!busca.isEmpty()
+                    && !nome.toLowerCase(Locale.ROOT).contains(busca)
+                    && !email.toLowerCase(Locale.ROOT).contains(busca)) {
+                continue;
+            }
+            mostrados++;
+            listaUsuarios.addView(cartaoUsuario(u, agora), margens(0, 10, 0, 0));
+        }
+        if (mostrados == 0) {
+            TextView vazio = subtitulo(usuarios.isEmpty()
+                    ? "Nenhum usuário ainda."
+                    : "Nenhum usuário com essa busca.");
+            listaUsuarios.addView(vazio, margens(0, 10, 0, 0));
+        }
+    }
+
+    private LinearLayout cartaoUsuario(JSONObject u, long agora) {
+        String nome = u.optString("nome", "").trim();
+        String email = u.optString("email", "").trim();
+        boolean bloqueado = u.optBoolean("bloqueado", false);
+        long vence = lerData(u.optString("vence_em", ""));
+        boolean liberado = !bloqueado && vence > agora;
+
+        LinearLayout cartao = new LinearLayout(this);
+        cartao.setOrientation(LinearLayout.VERTICAL);
+        cartao.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable fundo = new GradientDrawable();
+        fundo.setColor(COR_CARTAO);
+        fundo.setCornerRadius(dp(14));
+        fundo.setStroke(dp(1), 0xFF2A3345);
+        cartao.setBackground(fundo);
+
+        TextView nomeView = new TextView(this);
+        nomeView.setText(nome.isEmpty() ? email : nome);
+        nomeView.setTextColor(COR_TEXTO);
+        nomeView.setTextSize(18);
+        nomeView.setTypeface(Typeface.DEFAULT_BOLD);
+        cartao.addView(nomeView);
+
+        if (!nome.isEmpty()) {
+            TextView emailView = new TextView(this);
+            emailView.setText(email);
+            emailView.setTextColor(COR_TEXTO_FRACO);
+            emailView.setTextSize(15);
+            cartao.addView(emailView);
+        }
+
+        String situacao = bloqueado ? "Bloqueado" : (liberado ? "Liberado" : "Vencido");
+        TextView sitView = new TextView(this);
+        sitView.setText(situacao + (vence > 0
+                ? "  •  vence em " + new SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("pt-BR"))
+                        .format(new Date(vence))
+                : "  •  sem vencimento"));
+        sitView.setTextColor(bloqueado || !liberado ? COR_ERRO : COR_OK);
+        sitView.setTextSize(16);
+        sitView.setPadding(0, dp(6), 0, 0);
+        cartao.addView(sitView);
+
+        LinearLayout fileira = new LinearLayout(this);
+        fileira.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button liberar = botao("Liberar 30 dias", COR_VERDE);
+        liberar.setTextSize(15);
+        liberar.setOnClickListener(v -> confirmarAcao(email, "liberar30",
+                "Liberar 30 dias para " + (nome.isEmpty() ? email : nome) + "?"));
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.setMargins(0, dp(12), dp(4), 0);
+        fileira.addView(liberar, lp1);
+
+        Button bloquear = botao(bloqueado ? "Desbloquear" : "Bloquear",
+                bloqueado ? COR_AZUL : COR_VERMELHO);
+        bloquear.setTextSize(15);
+        bloquear.setOnClickListener(v -> confirmarAcao(email,
+                bloqueado ? "desbloquear" : "bloquear",
+                (bloqueado ? "Desbloquear " : "Bloquear ")
+                        + (nome.isEmpty() ? email : nome) + "?"));
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.setMargins(dp(4), dp(12), 0, 0);
+        fileira.addView(bloquear, lp2);
+
+        cartao.addView(fileira);
+        return cartao;
+    }
+
+    private void confirmarAcao(String email, String comando, String pergunta) {
+        new AlertDialog.Builder(this)
+                .setTitle("Confirmar")
+                .setMessage(pergunta)
+                .setPositiveButton("Sim", (dialogo, qual) -> enviarAcao(email, comando))
+                .setNegativeButton("Não", null)
+                .show();
+    }
+
+    // ---------- Servidor ----------
+
+    private String senhaParaUsar() {
+        String tentativa = prefs.getString("senha_tentativa", null);
+        if (tentativa != null && !tentativa.isEmpty()) return tentativa;
+        return senhaSalva();
+    }
+
+    private void carregarUsuarios() {
+        if (carregando) return;
+        String senha = senhaParaUsar();
+        if (senha == null) { mostrarSenha(); return; }
+        carregando = true;
+        mostrarAviso("Carregando...", false);
+        executor.execute(() -> {
+            try {
+                JSONObject pedido = new JSONObject();
+                pedido.put("acao", "painel_usuarios");
+                pedido.put("senha", senha);
+                JSONObject resposta = postJson(SERVIDOR_URL, pedido);
+                runOnUiThread(() -> {
+                    carregando = false;
+                    tratarResposta(resposta, senha, "Lista atualizada ✔");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    carregando = false;
+                    mostrarAviso("Sem resposta do servidor. Confira a internet e toque em Atualizar lista.", true);
+                });
+            }
+        });
+    }
+
+    private void enviarAcao(String email, String comando) {
+        String senha = senhaParaUsar();
+        if (senha == null) { mostrarSenha(); return; }
+        mostrarAviso("Enviando...", false);
+        executor.execute(() -> {
+            try {
+                JSONObject pedido = new JSONObject();
+                pedido.put("acao", "painel_acao");
+                pedido.put("senha", senha);
+                pedido.put("email", email);
+                pedido.put("comando", comando);
+                JSONObject resposta = postJson(SERVIDOR_URL, pedido);
+                runOnUiThread(() -> tratarResposta(resposta, senha, "Feito ✔"));
+            } catch (Exception e) {
+                runOnUiThread(() -> mostrarAviso(
+                        "Sem resposta do servidor. Confira a internet e tente de novo.", true));
+            }
+        });
+    }
+
+    private void tratarResposta(JSONObject resposta, String senha, String sucesso) {
+        if (resposta.optBoolean("ok", false)) {
+            // Senha aceita pelo servidor: agora sim guarda neste aparelho.
+            prefs.edit().putString("senha", senha).remove("senha_tentativa").apply();
+            usuarios.clear();
+            JSONArray lista = resposta.optJSONArray("usuarios");
+            if (lista != null) {
+                for (int i = 0; i < lista.length(); i++) {
+                    JSONObject u = lista.optJSONObject(i);
+                    if (u != null) usuarios.add(u);
+                }
+            }
+            desenharLista();
+            mostrarAviso(sucesso, false);
+        } else {
+            String erro = resposta.optString("erro", "O servidor não aceitou.");
+            if (erro.toLowerCase(Locale.ROOT).contains("senha")) {
+                prefs.edit().remove("senha").remove("senha_tentativa").apply();
+                mostrarSenha();
+                mostrarAviso("Senha errada. Confira e tente de novo.", true);
+            } else {
+                mostrarAviso(erro, true);
+            }
+        }
+    }
+
+    /**
+     * POST JSON no Apps Script. Ele responde 302 para outro endereco;
+     * o redirecionamento e seguido na mao com GET, que e como o
+     * Apps Script entrega a resposta.
+     */
+    private JSONObject postJson(String urlTexto, JSONObject corpo) throws Exception {
+        HttpURLConnection conexao = (HttpURLConnection) new URL(urlTexto).openConnection();
+        conexao.setConnectTimeout(10000);
+        conexao.setReadTimeout(20000);
+        conexao.setInstanceFollowRedirects(false);
+        conexao.setRequestMethod("POST");
+        conexao.setDoOutput(true);
+        conexao.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        conexao.setRequestProperty("Accept", "application/json");
+        try (OutputStream saida = conexao.getOutputStream()) {
+            saida.write(corpo.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int status = conexao.getResponseCode();
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            String destino = conexao.getHeaderField("Location");
+            conexao.disconnect();
+            if (destino == null || destino.isEmpty()) throw new Exception("Sem destino");
+            return getJson(destino);
+        }
+        try {
+            return lerJson(conexao, status);
+        } finally {
+            conexao.disconnect();
+        }
+    }
+
+    private JSONObject getJson(String urlTexto) throws Exception {
+        HttpURLConnection conexao = (HttpURLConnection) new URL(urlTexto).openConnection();
+        conexao.setConnectTimeout(10000);
+        conexao.setReadTimeout(20000);
+        conexao.setInstanceFollowRedirects(true);
+        conexao.setRequestProperty("Accept", "application/json");
+        try {
+            return lerJson(conexao, conexao.getResponseCode());
+        } finally {
+            conexao.disconnect();
+        }
+    }
+
+    private JSONObject lerJson(HttpURLConnection conexao, int status) throws Exception {
+        InputStream entrada = status >= 200 && status < 400
+                ? conexao.getInputStream() : conexao.getErrorStream();
+        StringBuilder corpo = new StringBuilder();
+        if (entrada != null) {
+            try (BufferedReader leitor = new BufferedReader(
+                    new InputStreamReader(entrada, StandardCharsets.UTF_8))) {
+                String linha;
+                while ((linha = leitor.readLine()) != null) corpo.append(linha);
+            }
+        }
+        return new JSONObject(corpo.toString());
+    }
+
+    private long lerData(String iso) {
+        if (iso == null || iso.trim().isEmpty() || "null".equals(iso.trim())) return 0;
+        String[] formatos = {
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd"
+        };
+        for (String formato : formatos) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(formato, Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                Date data = sdf.parse(iso.trim());
+                if (data != null) return data.getTime();
+            } catch (Exception ignorado) {
+                // Tenta o proximo formato.
+            }
+        }
+        return 0;
+    }
+
+    // ---------- Atualizacao interna ----------
+
+    private void verificarAtualizacao() {
+        if (atualizacaoVerificada) return;
+        atualizacaoVerificada = true;
+        executor.execute(() -> {
+            try {
+                JSONObject manifesto = getJson(UPDATE_JSON_URL);
+                String versaoNova = manifesto.optString("versao", "");
+                String urlApk = manifesto.optString("url", "");
+                if (!versaoNova.isEmpty() && !urlApk.isEmpty()
+                        && versaoMaior(versaoNova, versaoAtual())) {
+                    runOnUiThread(() -> new AlertDialog.Builder(this)
+                            .setTitle("Nova versão disponível")
+                            .setMessage("Versão " + versaoNova + " do Live Studio EPT Painel. "
+                                    + "Baixar e instalar agora?")
+                            .setPositiveButton("Baixar", (dialogo, qual) ->
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(urlApk))))
+                            .setNegativeButton("Depois", null)
+                            .show());
+                }
+            } catch (Exception ignorado) {
+                // Sem internet ou manifesto ainda nao publicado: segue normal.
+            }
+        });
+    }
+
+    static boolean versaoMaior(String nova, String atual) {
+        String[] a = nova.trim().split("\\.");
+        String[] b = atual.trim().split("\\.");
+        int total = Math.max(a.length, b.length);
+        for (int i = 0; i < total; i++) {
+            int na = i < a.length ? numeroOuZero(a[i]) : 0;
+            int nb = i < b.length ? numeroOuZero(b[i]) : 0;
+            if (na != nb) return na > nb;
+        }
+        return false;
+    }
+
+    private static int numeroOuZero(String texto) {
+        try {
+            return Integer.parseInt(texto.replaceAll("[^0-9]", ""));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    // ---------- Senha guardada ----------
+
+    private String senhaSalva() {
+        String senha = prefs.getString("senha", null);
+        return senha == null || senha.isEmpty() ? null : senha;
+    }
+
+    // ---------- Pecas da tela (visual escuro igual ao controle) ----------
+
+    private LinearLayout colunaBase() {
+        LinearLayout raiz = new LinearLayout(this);
+        raiz.setOrientation(LinearLayout.VERTICAL);
+        raiz.setBackgroundColor(COR_FUNDO);
+        raiz.setPadding(dp(20), dp(28), dp(20), dp(28));
+        return raiz;
+    }
+
+    private ScrollView rolagem(LinearLayout raiz) {
+        ScrollView rolagem = new ScrollView(this);
+        rolagem.setBackgroundColor(COR_FUNDO);
+        rolagem.setFillViewport(true);
+        rolagem.addView(raiz, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return rolagem;
+    }
+
+    private TextView titulo(String texto) {
+        TextView t = new TextView(this);
+        t.setText(texto);
+        t.setTextColor(COR_TEXTO);
+        t.setTextSize(24);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private TextView subtitulo(String texto) {
+        TextView t = new TextView(this);
+        t.setText(texto);
+        t.setTextColor(COR_TEXTO_FRACO);
+        t.setTextSize(15);
+        t.setPadding(0, dp(8), 0, 0);
+        return t;
+    }
+
+    private TextView textoAviso() {
+        TextView t = new TextView(this);
+        t.setTextColor(COR_TEXTO);
+        t.setTextSize(16);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    private void mostrarAviso(String texto, boolean erro) {
+        if (aviso == null) return;
+        aviso.setText(texto);
+        aviso.setTextColor(erro ? COR_ERRO : COR_OK);
+    }
+
+    private Button botao(String texto, int cor) {
+        Button b = new Button(this);
+        b.setText(texto);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(17);
+        b.setAllCaps(false);
+        b.setPadding(dp(12), dp(14), dp(12), dp(14));
+        GradientDrawable fundo = new GradientDrawable();
+        fundo.setColor(cor);
+        fundo.setCornerRadius(dp(12));
+        b.setBackground(fundo);
+        return b;
+    }
+
+    private EditText campo(String dica, int tipo) {
+        EditText e = new EditText(this);
+        e.setHint(dica);
+        e.setHintTextColor(COR_TEXTO_FRACO);
+        e.setTextColor(COR_TEXTO);
+        e.setTextSize(17);
+        e.setInputType(tipo);
+        e.setSingleLine(true);
+        e.setPadding(dp(14), dp(14), dp(14), dp(14));
+        GradientDrawable fundo = new GradientDrawable();
+        fundo.setColor(COR_CARTAO);
+        fundo.setCornerRadius(dp(12));
+        fundo.setStroke(dp(1), 0xFF2A3345);
+        e.setBackground(fundo);
+        return e;
+    }
+
+    private LinearLayout.LayoutParams margens(int esquerda, int topo, int direita, int baixo) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(esquerda), dp(topo), dp(direita), dp(baixo));
+        return lp;
+    }
+
+    private int dp(int valor) {
+        return Math.round(valor * getResources().getDisplayMetrics().density);
+    }
+}
