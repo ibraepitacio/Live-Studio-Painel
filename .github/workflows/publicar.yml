@@ -1,0 +1,45 @@
+name: Publicar APK
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da versao (ex.: v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Definir tag e versao
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then TAG="${{ inputs.tag }}"; else TAG="${{ github.ref_name }}"; fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSAO=${TAG#v}" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v3
+        with: {gradle-version: '8.9'}
+      - name: Compilar
+        shell: bash
+        run: |
+          gradle assembleDebug --stacktrace -PversionNameApp="$VERSAO" -PversionCodeApp="${{ github.run_number }}"
+          cp app/build/outputs/apk/debug/app-debug.apk LiveStudioEPTPainel.apk
+      - name: update.json
+        shell: bash
+        run: |
+          cat > update.json <<EOF
+          {"versao":"$VERSAO","url":"https://github.com/${{ github.repository }}/releases/download/$TAG/LiveStudioEPTPainel.apk"}
+          EOF
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Live Studio EPT Painel ${{ env.TAG }}
+          files: |
+            LiveStudioEPTPainel.apk
+            update.json
