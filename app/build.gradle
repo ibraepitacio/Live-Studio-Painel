@@ -10,16 +10,10 @@ android {
         applicationId 'br.com.livestudioept.painel'
         minSdk 24
         targetSdk 34
-        // O workflow de publicacao passa a versao da tag (ex.: -PversionNameApp=1.0.0).
-        versionCode ((project.findProperty('versionCodeApp') ?: '1') as String).toInteger()
-        versionName ((project.findProperty('versionNameApp') ?: '1.0.0') as String)
+        versionCode 1
+        versionName '1.0.0'
     }
 
-    // Assinatura FIXA (mesma chave em todas as versoes): sem isso o GitHub
-    // Actions gera uma chave debug nova a cada compilacao e o Android recusa
-    // instalar a versao nova por cima ("App nao instalado").
-    // A chave fica no repositorio (app/painel.p12) e NAO pode ser
-    // trocada nem apagada, senao volta a nao atualizar por cima.
     signingConfigs {
         fixa {
             storeFile file('painel.p12')
