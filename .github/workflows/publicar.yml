@@ -28,7 +28,7 @@ jobs:
       - name: Compilar
         shell: bash
         run: |
-          gradle assembleDebug --stacktrace -PversionNameApp="$VERSAO" -PversionCodeApp="${{ github.run_number }}"
+          gradle assembleDebug --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk LiveStudioEPTPainel.apk
       - name: update.json
         shell: bash
