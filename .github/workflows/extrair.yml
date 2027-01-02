@@ -1,0 +1,32 @@
+name: Extrair codigo enviado
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extrair:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extrair zip sobre o repositorio
+        run: |
+          set -e
+          unzip -o LiveStudioEPTPainel-codigo.zip -d /tmp/pacote
+          echo "--- conteudo do pacote ---"
+          find /tmp/pacote -maxdepth 2 | head -50
+          SRC="/tmp/pacote"
+          if [ ! -f "$SRC/settings.gradle" ]; then
+            CAND=$(find /tmp/pacote -maxdepth 3 -name settings.gradle | head -1)
+            SRC=$(dirname "$CAND")
+          fi
+          echo "Origem: $SRC"
+          rsync -a --delete --exclude '.git' --exclude '.github' "$SRC"/ ./
+          rm -f LiveStudioEPTPainel-codigo.zip
+          grep -n "versionCode\|versionName" app/build.gradle
+      - name: Publicar no repositorio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Painel v1.0.4 (versionCode 5)"
+          git push
