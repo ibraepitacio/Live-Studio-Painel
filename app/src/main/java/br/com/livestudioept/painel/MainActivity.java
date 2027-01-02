@@ -22,9 +22,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import androidx.appcompat.app.AlertDialog;
+import android.app.Activity;
+import android.app.AlertDialog;
 import androidx.core.content.FileProvider;
-import androidx.appcompat.app.AppCompatActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -60,7 +60,7 @@ import java.util.concurrent.Executors;
  * e {acao:"painel_apagar", senha:"...", email:"..."} (excluir, com
  * confirmacao; o servidor nao apaga quem tem pagamento aprovado).
  */
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends Activity {
 
     // Servidor do Live Studio EPT Pro (Google Apps Script), o mesmo
     // do programa do computador e do aplicativo de controle.

@@ -10,9 +10,9 @@ android {
         applicationId 'br.com.livestudioept.painel'
         minSdk 24
         targetSdk 34
-        // Versao fixa aqui (v1.0.2): o workflow compila sem -P.
-        versionCode 4
-        versionName '1.0.3'
+        // Versao fixa aqui (v1.0.4): o workflow compila sem -P.
+        versionCode 5
+        versionName '1.0.4'
     }
 
     // Assinatura FIXA (mesma chave em todas as versoes): sem isso o GitHub
@@ -47,17 +47,9 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.6.1'
+    // Sem AppCompat (igual ao Gestor Church, que instala direto):
+    // AppCompat puxava kotlin-stdlib duplicado e o APK debug era
+    // bloqueado pelo Play Protect ("App nocivo bloqueado").
     // FileProvider: instalar a atualizacao baixada dentro do proprio app.
     implementation 'androidx.core:core:1.13.1'
-}
-
-
-// Correcao v1.0.3: evita duplicidade kotlin-stdlib x jdk7/jdk8 (1.6.21)
-configurations.configureEach {
-    resolutionStrategy {
-        force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
-    }
 }
